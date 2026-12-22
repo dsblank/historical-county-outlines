@@ -55,9 +55,10 @@ once, and writes `counties/` and `index.json`.
 
 ## Terms
 
-The Newberry says the Atlas may be "reviewed, and reused for any lawful
-purpose, commercial or non-commercial, without licensing or permission fees to
-the library", and that the older license inside some of its files can be
-ignored. See its [downloads page](https://publications.newberry.org/ahcb/downloads/united_states.html)
-and [terms](https://www.newberry.org/rights-and-reproductions). Please credit
-the Newberry Library.
+The Newberry says "The Atlas data is released under Creative Commons CC0 1.0
+Universal (Public Domain Dedication). You may use it without requesting
+permission" ([About the Atlas](https://publications.newberry.org/ahcb/about/)).
+Some of the Atlas's own downloads still contain an older, non-commercial
+license, which the Newberry says can be ignored
+([downloads page](https://publications.newberry.org/ahcb/downloads/united_states.html)).
+Credit isn't required, but please credit the Newberry Library.
