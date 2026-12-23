@@ -46,6 +46,23 @@ class BuildTest(unittest.TestCase):
         self.assertFalse(build.is_county("als_nca10", "AL NCA 10"))
         self.assertFalse(build.is_county("dkt", "Dakota Terr."))
 
+    def test_a_territory_and_the_state_it_became_are_one(self):
+        ids = {"ia_terr", "ia_state", "la_terr", "la_state", "dk_terr", "wi_state", "wi_terrdefacto", "or_country", "or_state"}
+        self.assertEqual({i: build.state_id(i, ids) for i in ids},
+                         {"ia_terr": "ia", "ia_state": "ia", "la_terr": "la_terr", "la_state": "la", "dk_terr": "dk_terr",
+                          "wi_state": "wi", "wi_terrdefacto": "wi_terrdefacto", "or_country": "or_country", "or_state": "or"})
+
+    def test_a_state_is_named_for_what_it_is_now(self):
+        def version(full_name, begin, end):
+            raw = mark(begin=begin, end=end).replace(
+                b"<SimpleData name=\"CITATION\">", f'<SimpleData name="FULL_NAME">{full_name}</SimpleData><SimpleData name="CITATION">'.encode())
+            return build.read_version(raw)
+        geojson, entry = build.state("ia", [version("Iowa", "1846-12-28", "2000-12-31"),
+                                            version("Iowa Territory", "1838-07-03", "1846-12-27")])
+        self.assertEqual([(f["properties"]["name"], f["properties"]["nameThen"]) for f in geojson["features"]],
+                         [("Iowa", "Iowa Territory"), ("Iowa", "Iowa")])
+        self.assertEqual((entry["begin"], entry["otherNames"], "end" in entry), ("1838-07-03", ["Iowa Territory"], False))
+
     def test_names(self):
         for atlas, plain in {"ST. MARY'S (ext)": "St. Mary's (extinct)", "O'BRIEN": "O'Brien",
                              "MCCORMICK": "McCormick", "McKINLEY": "McKinley", "DEKALB": "DeKalb",

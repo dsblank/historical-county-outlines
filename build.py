@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Build one GeoJSON file per US county, holding every version of its
-boundary, from the Newberry Library's Atlas of Historical County Boundaries.
+"""Build one GeoJSON file per US county, and one per state or territory,
+holding every version of its boundary, from the Newberry Library's Atlas of
+Historical County Boundaries.
 
-    python3 build.py                 # downloads the Atlas file once, to source/
-    python3 build.py --source X.kmz  # or uses one already here
+    python3 build.py    # downloads the Atlas's files once, to source/
 
-Writes counties/<id>.geojson and index.json. Needs only Python itself.
+Writes counties/<id>.geojson and index.json, and states/<id>.geojson and
+states.json. Needs only Python itself.
 
-The source is the Atlas's national file, simplified by the Newberry to 0.001
+The sources are the Atlas's national files, simplified by the Newberry to 0.001
 degrees. It gives a county one ID for its whole life, through changes of name
 (Cass, then Bartow) and of state (Dakota Territory, then South Dakota), and
 neighbouring counties share exactly the same border points.
@@ -25,7 +26,12 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SOURCE_URL = "https://publications.newberry.org/ahcb/downloads/kmz/US_HistCounties_Gen001_KMZ.zip"
+SOURCE_URL = "https://publications.newberry.org/ahcb/downloads/kmz/"
+COUNTIES = "US_HistCounties_Gen001"
+STATES = "US_HistStateTerr_Gen001"
+# Alaska's coast has so many islands that it's taken from the next simpler
+# file (0.01 degrees); it has no border with another state to keep in step.
+STATES_SIMPLER = "US_HistStateTerr_Gen01"
 # The day the Atlas's survey stops. A county that "ends" then still exists,
 # so its last version is given no end date.
 SURVEY_END = "2000-12-31"
@@ -88,8 +94,8 @@ def read_version(mark: bytes) -> dict:
                 rings.append((kind == b"outer", read_ring(raw, kind == b"outer")))
         if rings and rings[0][0] and rings[0][1]:
             polygons.append([rings[0][1]] + [r for outer, r in rings[1:] if r and not outer])
-    return {"id": fields["ID"], "name": fields["NAME"], "fips": fields["FIPS"],
-            "state": fields["STATE_TERR"], "change": fields["CHANGE"],
+    return {"id": fields["ID"], "name": fields["NAME"], "fips": fields.get("FIPS"),
+            "state": fields.get("STATE_TERR"), "fullName": fields.get("FULL_NAME"), "change": fields["CHANGE"],
             "citation": fields["CITATION"], "begin": text(span[1]), "end": text(span[2]),
             "polygons": polygons}
 
@@ -142,6 +148,12 @@ def place_name(atlas_name: str) -> str:
     return f"{base} ({', '.join(kept)})" if kept else base
 
 
+def box(versions: list) -> list:
+    points = [p for v in versions for polygon in v["polygons"] for p in polygon[0]]
+    lons, lats = [p[0] for p in points], [p[1] for p in points]
+    return [min(lons), min(lats), max(lons), max(lats)]
+
+
 def county(versions: list) -> tuple:
     """One county's GeoJSON and its line in the index."""
     versions = sorted(versions, key=lambda v: v["begin"])
@@ -162,11 +174,9 @@ def county(versions: list) -> tuple:
                            "stateThen": v["state"], "change": v["change"], "citation": v["citation"]},
             "geometry": {"type": "MultiPolygon", "coordinates": v["polygons"]},
         })
-    points = [p for v in versions for polygon in v["polygons"] for p in polygon[0]]
-    lons, lats = [p[0] for p in points], [p[1] for p in points]
     entry = {"id": last["id"], "name": name, "state": last["state"],
              "begin": versions[0]["begin"], "versions": len(versions),
-             "bbox": [min(lons), min(lats), max(lons), max(lats)]}
+             "bbox": box(versions)}
     if last["fips"]:
         entry["fips"] = last["fips"]
     if last["end"] != SURVEY_END:
@@ -180,16 +190,59 @@ def county(versions: list) -> tuple:
     return {"type": "FeatureCollection", "features": features}, entry
 
 
+# What a state was before it was one, by the end of the Atlas's ID.
+EARLIER_STAGES = ("terr", "republic", "dept", "district", "annexation", "uft")
+
+
+def state_id(atlas_id: str, states: set) -> str:
+    """The file an area belongs in. A state's file also holds what it was
+    before under the same name: "ia_terr" and "ia_state" are both "ia".
+    Louisiana is the exception: the Louisiana Territory became Missouri, and
+    the state was Orleans Territory. So is the leftover part of Wisconsin
+    Territory, which existed beside the state."""
+    prefix, _, stage = atlas_id.partition("_")
+    if f"{prefix}_state" in states and (stage == "state" or (stage in EARLIER_STAGES and prefix != "la")):
+        return prefix
+    return atlas_id
+
+
+def state(file_id: str, versions: list) -> tuple:
+    """One state or territory's GeoJSON and its line in the index."""
+    versions = sorted(versions, key=lambda v: v["begin"])
+    last = versions[-1]
+    name = last["fullName"]
+    features = []
+    for v in versions:
+        span = {"begin": v["begin"]}
+        if v["end"] != SURVEY_END:
+            span["end"] = v["end"]
+        features.append({
+            "type": "Feature",
+            "properties": {"name": name, "timespan": span, "nameThen": v["fullName"],
+                           "change": v["change"], "citation": v["citation"]},
+            "geometry": {"type": "MultiPolygon", "coordinates": v["polygons"]},
+        })
+    entry = {"id": file_id, "name": name, "begin": versions[0]["begin"],
+             "versions": len(versions), "bbox": box(versions)}
+    if last["end"] != SURVEY_END:
+        entry["end"] = last["end"]
+    if other := [n for n in dict.fromkeys(v["fullName"] for v in versions) if n != name]:
+        entry["otherNames"] = other
+    return {"type": "FeatureCollection", "features": features}, entry
+
+
 def compact(value) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-def download(folder: Path) -> Path:
+def download(name: str) -> Path:
+    folder = HERE / "source"
     folder.mkdir(exist_ok=True)
-    kmz = folder / "US_HistCounties_Gen001.kmz"
+    kmz = folder / f"{name}.kmz"
     if not kmz.exists():
-        print("Downloading", SOURCE_URL, flush=True)
-        with urllib.request.urlopen(SOURCE_URL) as reply:
+        url = f"{SOURCE_URL}{name}_KMZ.zip"
+        print("Downloading", url, flush=True)
+        with urllib.request.urlopen(url) as reply:
             with zipfile.ZipFile(io.BytesIO(reply.read())) as archive:
                 inner = next(n for n in archive.namelist() if n.lower().endswith(".kmz"))
                 partial = kmz.with_suffix(".part")
@@ -198,37 +251,49 @@ def download(folder: Path) -> Path:
     return kmz
 
 
+def read(kmz: Path):
+    for mark in placemarks(kmz):
+        version = read_version(mark)
+        if not version["polygons"]:
+            raise SystemExit(f"No outline in {version['id']} {version['begin']}")
+        yield version
+
+
+def write(out: Path, folder_name: str, index_name: str, areas: list) -> None:
+    folder = out / folder_name
+    if folder.exists():
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
+    for geojson, entry in areas:
+        (folder / f"{entry['id']}.geojson").write_text(compact(geojson) + "\n", encoding="utf-8")
+    # One area a line, so a change shows up as a readable diff.
+    lines = ",\n".join(compact(entry) for _, entry in areas)
+    (out / index_name).write_text(f'{{"surveyEnd":"{SURVEY_END}","{folder_name}":[\n{lines}\n]}}\n', encoding="utf-8")
+    print(f"{len(areas)} {folder_name}, {sum(e['versions'] for _, e in areas)} versions", flush=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--source", type=Path, help="the Atlas's national .kmz, if already downloaded")
     parser.add_argument("--out", type=Path, default=HERE, help="where to write (default: here)")
     args = parser.parse_args()
 
     counties = collections.defaultdict(list)
     left_out = set()
-    for mark in placemarks(args.source or download(HERE / "source")):
-        version = read_version(mark)
-        if not version["polygons"]:
-            raise SystemExit(f"No outline in {version['id']} {version['begin']}")
+    for version in read(download(COUNTIES)):
         if is_county(version["id"], version["name"]):
             counties[version["id"]].append(version)
         else:
             left_out.add(version["id"])
+    write(args.out, "counties", "index.json", [county(counties[i]) for i in sorted(counties)])
+    print(f"left out {len(left_out)} areas that aren't counties")
 
-    folder = args.out / "counties"
-    if folder.exists():
-        shutil.rmtree(folder)
-    folder.mkdir(parents=True)
-    index = []
-    for county_id in sorted(counties):
-        geojson, entry = county(counties[county_id])
-        (folder / f"{county_id}.geojson").write_text(compact(geojson) + "\n", encoding="utf-8")
-        index.append(entry)
-    # One county a line, so a change shows up as a readable diff.
-    lines = ",\n".join(compact(entry) for entry in index)
-    (args.out / "index.json").write_text(f'{{"surveyEnd":"{SURVEY_END}","counties":[\n{lines}\n]}}\n', encoding="utf-8")
-    print(f"{len(index)} counties, {sum(e['versions'] for e in index)} versions; "
-          f"left out {len(left_out)} areas that aren't counties")
+    versions = [v for v in read(download(STATES)) if not v["id"].startswith("ak_")]
+    versions += [v for v in read(download(STATES_SIMPLER)) if v["id"].startswith("ak_")]
+    ids = {v["id"] for v in versions}
+    states = collections.defaultdict(list)
+    for version in versions:
+        states[state_id(version["id"], ids)].append(version)
+    write(args.out, "states", "states.json", [state(i, states[i]) for i in sorted(states)])
     return 0
 
 
